@@ -25,7 +25,7 @@ MODELS_DIR = os.environ.get("MODELS_DIR", DRIVE + "/models")
 LORAS_DIR = os.environ.get("LORAS_DIR", DRIVE + "/loras")
 OUT_DIR = os.environ.get("OUT_DIR", DRIVE + "/outputs")
 SETTINGS_PATH = os.environ.get("SETTINGS_PATH", DRIVE + "/comic_settings.json")
-DEFAULT_MODEL = "Juggernaut-XL_v9.safetensors"
+DEFAULT_MODEL = "LUSTIFY_SDXL.safetensors"
 CIVITAI_TOKEN = os.environ.get("CIVITAI_TOKEN", "")
 
 for d in (MODELS_DIR, LORAS_DIR, OUT_DIR):
