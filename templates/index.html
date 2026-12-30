@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Comic Reader</title>
+  <style>
+    body { font-family: sans-serif; max-width: 900px; margin: 20px auto; padding: 0 12px; color: #222; }
+    h2 { margin-bottom: 4px; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin: 14px 0; }
+    label { display: block; font-weight: bold; margin: 8px 0 4px; }
+    textarea, input[type=text], select { width: 100%; box-sizing: border-box; padding: 6px; }
+    textarea { height: 60px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+    .row input[type=text] { flex: 1; min-width: 200px; }
+    .small { width: 90px; }
+    button { padding: 8px 14px; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .prompt-item { display: flex; justify-content: space-between; align-items: center;
+                   background: #f3f3f3; padding: 6px 10px; margin: 4px 0; border-radius: 6px; }
+    .result img { width: 100%; max-width: 600px; display: block; border-radius: 8px; }
+    .result p { margin: 4px 0 16px; color: #555; }
+    .status { color: #0a5; font-weight: bold; }
+    .error { color: #b00; font-weight: bold; }
+    .sub { color: #555; font-size: 0.9em; }
+  </style>
+</head>
+<body>
+  <h2>Comic Reader</h2>
+  <div>Main model: <b id="currentModel">loading...</b></div>
+  <div>Sub model (LoRA): <b id="currentLora">none</b></div>
+
+  <section>
+    <h3>Main model (checkpoint)</h3>
+    <div class="row">
+      <select id="modelSelect" style="flex:1"></select>
+      <button id="useModel">Use as main model</button>
+    </div>
+    <label>Download a checkpoint from Civitai (paste the model page link):</label>
+    <div class="row">
+      <input type="text" id="civitaiModelUrl" placeholder="https://civitai.com/models/...">
+      <button id="downloadModel">Download</button>
+    </div>
+    <div id="modelStatus"></div>
+  </section>
+
+  <section>
+    <h3>Sub model (LoRA, optional)</h3>
+    <p class="sub">A LoRA is added on top of the main model to change its style or subject.</p>
+    <div class="row">
+      <select id="loraSelect" style="flex:1"></select>
+      <label style="margin:0">Strength:</label><input type="text" id="loraWeight" class="small">
+    </div>
+    <div class="row">
+      <button id="useLora">Use this LoRA</button>
+      <button id="noLora">No LoRA</button>
+    </div>
+    <label>Download a LoRA from Civitai (paste the model page link):</label>
+    <div class="row">
+      <input type="text" id="civitaiLoraUrl" placeholder="https://civitai.com/models/...">
+      <button id="downloadLora">Download</button>
+    </div>
+    <div id="loraStatus"></div>
+  </section>
+
+  <section>
+    <h3>Settings (saved to Drive, loaded next time)</h3>
+    <label>Global prompt (added to the start of every prompt):</label>
+    <textarea id="globalPrompt" placeholder="for example: comic style, bold ink lines"></textarea>
+    <label>Negative prompt (things to avoid):</label>
+    <textarea id="negativePrompt" placeholder="for example: blurry, extra fingers, watermark"></textarea>
+    <div class="row">
+      <label style="margin:0">Steps:</label><input type="text" id="steps" class="small">
+      <label style="margin:0">Image strength (only with uploaded image):</label><input type="text" id="strength" class="small">
+    </div>
+    <div class="row"><button id="saveSettings">Save settings</button><span id="settingsStatus"></span></div>
+  </section>
+
+  <section>
+    <h3>Image (optional)</h3>
+    <input type="file" id="image" accept="image/*">
+    <p class="sub">Leave empty to create pictures from the prompts only.</p>
+  </section>
+
+  <section>
+    <h3>Prompts</h3>
+    <textarea id="prompt" placeholder="Type one prompt, then click Add prompt"></textarea>
+    <div class="row"><button id="add">Add prompt</button></div>
+    <div id="list"></div>
+    <div class="row">
+      <button id="run">Create all images</button>
+      <button id="clear">Clear prompt list</button>
+      <span id="status"></span>
+    </div>
+  </section>
+
+  <section>
+    <h3>Results (saved to Drive outputs folder)</h3>
+    <div id="gallery"></div>
+  </section>
+
+  <script>
+    let prompts = [];
+    const $ = (id) => document.getElementById(id);
+    const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+    function fillSelect(sel, files, chosen) {
+      sel.innerHTML = '';
+      files.forEach((f) => {
+        const o = document.createElement('option');
+        o.value = f; o.textContent = f;
+        sel.append(o);
+      });
+      if (chosen) sel.value = chosen;
+    }
+
+    function renderList() {
+      $('list').innerHTML = '';
+      prompts.forEach((text, i) => {
+        const row = document.createElement('div');
+        row.className = 'prompt-item';
+        const label = document.createElement('span');
+        label.textContent = (i + 1) + '. ' + text;
+        const remove = document.createElement('button');
+        remove.textContent = 'Remove';
+        remove.onclick = () => { prompts.splice(i, 1); renderList(); savePrompts(); };
+        row.append(label, remove);
+        $('list').append(row);
+      });
+    }
+
+    async function savePrompts() {
+      await fetch('/settings', { method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ prompts: prompts }) });
+    }
+
+    async function saveSettings() {
+      const body = {
+        global_prompt: $('globalPrompt').value,
+        negative_prompt: $('negativePrompt').value,
+        steps: parseInt($('steps').value) || 30,
+        strength: parseFloat($('strength').value) || 0.6,
+        lora_weight: parseFloat($('loraWeight').value) || 0.8,
+        prompts: prompts,
+      };
+      await fetch('/settings', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
+      $('settingsStatus').textContent = 'Saved';
+    }
+
+    async function loadState() {
+      const res = await fetch('/state');
+      const s = await res.json();
+      $('globalPrompt').value = s.settings.global_prompt || '';
+      $('negativePrompt').value = s.settings.negative_prompt || '';
+      $('steps').value = s.settings.steps;
+      $('strength').value = s.settings.strength;
+      $('loraWeight').value = s.settings.lora_weight;
+      prompts = s.settings.prompts || [];
+      renderList();
+      fillSelect($('modelSelect'), s.models, s.current_model || s.settings.model);
+      fillSelect($('loraSelect'), s.loras, s.settings.lora);
+      $('currentModel').textContent = s.current_model || 'none yet';
+      $('currentLora').textContent = s.current_lora || 'none';
+    }
+
+    // Polls a Civitai download job and refreshes the lists when done
+    function watchJob(jobId, statusEl) {
+      const timer = setInterval(async () => {
+        const r = await fetch('/job/' + jobId);
+        const j = await r.json();
+        if (j.status.startsWith('done:')) {
+          clearInterval(timer);
+          statusEl.innerHTML = '<span class="status">Downloaded ' + j.status.slice(5) + '</span>';
+          loadState();
+        } else if (j.status.startsWith('error')) {
+          clearInterval(timer);
+          statusEl.innerHTML = '<span class="error">' + j.status + '</span>';
+        } else {
+          statusEl.textContent = 'Downloading... ' + j.status;
+        }
+      }, 3000);
+    }
+
+    async function startDownload(url, kind, statusEl) {
+      if (!url) return;
+      statusEl.innerHTML = '<span class="status">Starting download...</span>';
+      const res = await fetch('/civitai', { method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ url: url, kind: kind }) });
+      const data = await res.json();
+      if (!res.ok) { statusEl.innerHTML = '<span class="error">' + data.error + '</span>'; return; }
+      watchJob(data.job, statusEl);
+    }
+
+    $('saveSettings').onclick = saveSettings;
+
+    $('add').onclick = () => {
+      const box = $('prompt');
+      const text = box.value.trim();
+      if (!text) { $('status').textContent = 'Type a prompt first'; return; }
+      prompts.push(text);
+      box.value = '';
+      $('status').textContent = '';
+      renderList();
+      savePrompts();
+    };
+
+    $('clear').onclick = () => { prompts = []; renderList(); savePrompts(); };
+
+    $('useModel').onclick = async () => {
+      const file = $('modelSelect').value;
+      $('modelStatus').innerHTML = '<span class="status">Loading ' + file + '... this takes a minute or two</span>';
+      const res = await fetch('/load_model', { method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ file: file }) });
+      const data = await res.json();
+      if (!res.ok) { $('modelStatus').innerHTML = '<span class="error">' + data.error + '</span>'; return; }
+      $('currentModel').textContent = data.current_model;
+      $('currentLora').textContent = 'none';
+      $('modelStatus').innerHTML = '<span class="status">Main model loaded</span>';
+    };
+
+    $('downloadModel').onclick = () => startDownload($('civitaiModelUrl').value.trim(), 'model', $('modelStatus'));
+    $('downloadLora').onclick = () => startDownload($('civitaiLoraUrl').value.trim(), 'lora', $('loraStatus'));
+
+    // The LoRA is applied when you generate; choosing it here saves it with the settings
+    $('useLora').onclick = async () => {
+      await fetch('/settings', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({
+        lora: $('loraSelect').value, lora_weight: parseFloat($('loraWeight').value) || 0.8 }) });
+      $('currentLora').textContent = $('loraSelect').value + ' (strength ' + ($('loraWeight').value || '0.8') + ')';
+      $('loraStatus').innerHTML = '<span class="status">LoRA selected. It is used for the next pictures.</span>';
+    };
+
+    $('noLora').onclick = async () => {
+      await fetch('/settings', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ lora: '' }) });
+      $('currentLora').textContent = 'none';
+      $('loraStatus').innerHTML = '<span class="status">No LoRA. Main model only.</span>';
+    };
+
+    $('run').onclick = async () => {
+      if (prompts.length === 0) { $('status').textContent = 'Add at least one prompt'; return; }
+      const file = $('image').files[0];
+      const lora = $('currentLora').textContent === 'none' ? '' : $('loraSelect').value;
+      $('run').disabled = true;
+
+      for (let i = 0; i < prompts.length; i++) {
+        $('status').textContent = 'Creating ' + (i + 1) + ' of ' + prompts.length + '...';
+        const form = new FormData();
+        form.append('prompt', prompts[i]);
+        form.append('global_prompt', $('globalPrompt').value);
+        form.append('negative_prompt', $('negativePrompt').value);
+        form.append('steps', $('steps').value || '30');
+        form.append('strength', $('strength').value || '0.6');
+        form.append('lora', lora);
+        form.append('lora_weight', $('loraWeight').value || '0.8');
+        if (file) form.append('image', file);
+        try {
+          const res = await fetch('/generate', { method: 'POST', body: form });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || res.status);
+          const card = document.createElement('div');
+          card.className = 'result';
+          const img = document.createElement('img');
+          img.src = data.image;
+          const cap = document.createElement('p');
+          cap.textContent = (i + 1) + '. ' + prompts[i] + ' (saved to Drive)';
+          card.append(img, cap);
+          $('gallery').append(card);
+        } catch (err) {
+          $('status').innerHTML = '<span class="error">Error on prompt ' + (i + 1) + ': ' + err.message + '</span>';
+        }
+      }
+
+      $('status').textContent = 'Done. Images are saved in your Drive outputs folder.';
+      $('run').disabled = false;
+    };
+
+    loadState();
+  </script>
+</body>
+</html>
